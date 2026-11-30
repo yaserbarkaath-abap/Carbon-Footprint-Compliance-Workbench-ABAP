@@ -1,0 +1,84 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_EVT
+*& Purpose Selection screen initialization, screen toggling & F4 helps
+*&---------------------------------------------------------------------*
+
+INITIALIZATION.
+  " Use sy-cprog for variant and F4 program reference (S/4HANA safe)
+  gs_variant-report = sy-cprog.
+
+AT SELECTION-SCREEN OUTPUT.
+  LOOP AT SCREEN.
+    CASE screen-group1.
+      WHEN 'DB'.
+        screen-active = COND #( WHEN p_file = abap_true THEN '0' ELSE '1' ).
+      WHEN 'FIL'.
+        screen-active = COND #( WHEN p_file = abap_true THEN '1' ELSE '0' ).
+      WHEN 'EM'.
+        IF p_hist = abap_true.
+          screen-active = '0'.
+        ELSEIF screen-name CS 'S_EMAIL'.
+          screen-active = COND #( WHEN p_email = abap_true THEN '1' ELSE '0' ).
+        ENDIF.
+      WHEN 'ENG'.
+        screen-active = COND #( WHEN p_hist = abap_true THEN '0' ELSE '1' ).
+      WHEN 'BDC'.
+        screen-active = COND #( WHEN p_hist <> abap_true AND p_bdc = abap_true THEN '1' ELSE '0' ).
+    ENDCASE.
+
+    MODIFY SCREEN.
+  ENDLOOP.
+
+" F4 help for ALV layout variant
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_vari.
+  CALL FUNCTION 'REUSE_ALV_VARIANT_F4'
+    EXPORTING
+      is_variant = gs_variant
+      i_save     = 'A'
+    IMPORTING
+      es_variant = gs_variant
+    EXCEPTIONS
+      not_found  = 1
+      OTHERS     = 2.
+  IF sy-subrc = 0.
+    p_vari = gs_variant-variant.
+  ENDIF.
+
+" F4 file browser dialog for Excel file selection
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_fname.
+  DATA: lt_file_table TYPE filetable,
+        lv_rc         TYPE i.
+
+  cl_gui_frontend_services=>file_open_dialog(
+    EXPORTING
+      window_title      = CONV string( TEXT-006 )
+      default_extension = CONV string( TEXT-007 )
+      file_filter       = CONV string( TEXT-008 )
+    CHANGING
+      file_table        = lt_file_table
+      rc                = lv_rc
+    EXCEPTIONS
+      OTHERS            = 1 ).
+
+  IF sy-subrc = 0 AND lt_file_table IS NOT INITIAL.
+    p_fname = lt_file_table[ 1 ]-filename.
+  ENDIF.
+
+" Custom F4 value helps for Batch, Material and Plant (Low & High)
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_batch-low.
+  PERFORM f4_batch USING 'S_BATCH-LOW' CHANGING s_batch-low.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_batch-high.
+  PERFORM f4_batch USING 'S_BATCH-HIGH' CHANGING s_batch-high.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_matnr-low.
+  PERFORM f4_material USING 'S_MATNR-LOW' CHANGING s_matnr-low.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_matnr-high.
+  PERFORM f4_material USING 'S_MATNR-HIGH' CHANGING s_matnr-high.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_werks-low.
+  PERFORM f4_plant USING 'S_WERKS-LOW' CHANGING s_werks-low.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR s_werks-high.
+  PERFORM f4_plant USING 'S_WERKS-HIGH' CHANGING s_werks-high.

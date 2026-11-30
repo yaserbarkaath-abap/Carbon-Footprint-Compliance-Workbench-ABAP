@@ -1,0 +1,79 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_O01
+*& Purpose PBO modules for Screen 0100 (GUI status, KPIs & ALV Grid)
+*&---------------------------------------------------------------------*
+
+MODULE status_0100 OUTPUT.
+  DATA lt_exclude TYPE TABLE OF sy-ucomm.
+
+  " Disable unused posting button on toolbar based on selection screen
+  lt_exclude = VALUE #( ( COND #( WHEN p_bapi = abap_true THEN 'POST_BDC' ELSE 'POST_BAPI' ) ) ).
+
+  SET PF-STATUS 'STATUS_0100' EXCLUDING lt_exclude.
+  SET TITLEBAR  'TITLE_0100'.
+
+  " Compute KPI summary totals for Subscreen 0101 using REDUCE
+  DATA(lv_co2) = REDUCE zmat_carbon_log-total_co2(
+    INIT s = CONV zmat_carbon_log-total_co2( 0 )
+    FOR ls_row IN gt_carbon
+    NEXT s = s + ls_row-total_co2
+  ).
+
+  DATA(lv_tax) = REDUCE zmat_carbon_log-tax_amt(
+    INIT s = CONV zmat_carbon_log-tax_amt( 0 )
+    FOR ls_row IN gt_carbon
+    NEXT s = s + ls_row-tax_amt
+  ).
+
+  gv_total_records = |{ lines( gt_carbon ) }|.
+  gv_total_co2     = |{ lv_co2 DECIMALS = 2 }|.
+  gv_total_tax     = |{ lv_tax DECIMALS = 2 }|.
+  gv_kpi_waers     = COND #( WHEN gt_carbon IS NOT INITIAL THEN gt_carbon[ 1 ]-waers ELSE space ).
+ENDMODULE.
+
+MODULE display_alv_0100 OUTPUT.
+  IF go_container IS NOT BOUND.
+    go_container = NEW cl_gui_custom_container( container_name = 'CC_ALV' ).
+    go_alv_grid  = NEW cl_gui_alv_grid( i_parent = go_container ).
+
+    gt_fieldcat = VALUE #(
+      ( fieldname = 'BATCH_ID'  ref_table = 'ZMAT_CARBON_LOG' key = abap_true )
+      ( fieldname = 'ITEM_NO'   ref_table = 'ZMAT_CARBON_LOG' key = abap_true )
+      ( fieldname = 'MATNR'     ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'WERKS'     ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'MENGE'     ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'MEINS'     ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'TOTAL_CO2' ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'CO2_LIMIT' ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'TAX_AMT'   ref_table = 'ZMAT_CARBON_LOG' edit = abap_true )
+      ( fieldname = 'WAERS'     ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'STATUS'    ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'DOC_NO'    ref_table = 'ZMAT_CARBON_LOG' )
+      ( fieldname = 'MESSAGE'   ref_table = 'ZMAT_CARBON_LOG' )
+    ).
+
+    gs_layout = VALUE #(
+      zebra      = abap_true
+      cwidth_opt = abap_true
+      ctab_fname = 'CELL_COLOR'
+      stylefname = 'CELL_STYLE'
+    ).
+
+    gs_variant-report  = sy-cprog.
+    gs_variant-variant = p_vari.
+
+    go_alv_grid->register_edit_event( i_event_id = cl_gui_alv_grid=>mc_evt_modified ).
+
+    go_alv_grid->set_table_for_first_display(
+      EXPORTING
+        is_layout       = gs_layout
+        is_variant      = gs_variant
+        i_save          = 'A'
+      CHANGING
+        it_outtab       = gt_carbon
+        it_fieldcatalog = gt_fieldcat
+    ).
+  ELSE.
+    go_alv_grid->refresh_table_display( ).
+  ENDIF.
+ENDMODULE.

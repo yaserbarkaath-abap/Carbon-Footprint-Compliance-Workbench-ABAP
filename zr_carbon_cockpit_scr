@@ -1,0 +1,49 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_SCR
+*& Purpose Selection screen parameters, select-options and blocks
+*&---------------------------------------------------------------------*
+
+" Block 1: Processing mode selection
+SELECTION-SCREEN BEGIN OF BLOCK b1 WITH FRAME TITLE TEXT-001.
+  PARAMETERS: p_db   RADIOBUTTON GROUP grp1 DEFAULT 'X' USER-COMMAND mode_change,
+              p_file RADIOBUTTON GROUP grp1,
+              p_hist RADIOBUTTON GROUP grp1.
+SELECTION-SCREEN END OF BLOCK b1.
+
+" Block 2: Database filter criteria (active in DB and History modes)
+SELECTION-SCREEN BEGIN OF BLOCK b2 WITH FRAME TITLE TEXT-002.
+  SELECT-OPTIONS: s_batch FOR zmat_carbon_log-batch_id MODIF ID db,
+                  s_matnr FOR zmat_carbon_log-matnr    MODIF ID db,
+                  s_werks FOR zmat_carbon_log-werks    MODIF ID db.
+SELECTION-SCREEN END OF BLOCK b2.
+
+" Block 3: Local Excel file path (active in File Upload mode)
+SELECTION-SCREEN BEGIN OF BLOCK b_file WITH FRAME TITLE TEXT-005.
+  PARAMETERS: p_fname TYPE localfile MODIF ID fil,
+              p_hdr   AS CHECKBOX DEFAULT 'X' MODIF ID fil.
+SELECTION-SCREEN END OF BLOCK b_file.
+
+" Block 4: Posting engine (BAPI vs BDC), BDC modes and email recipients
+SELECTION-SCREEN BEGIN OF BLOCK b3 WITH FRAME TITLE TEXT-003.
+  PARAMETERS: p_exceed AS CHECKBOX DEFAULT ' ',
+              p_email  AS CHECKBOX DEFAULT 'X' USER-COMMAND mail_chk MODIF ID em.
+
+  " Email recipient list (single box with multiple selection enabled)
+  SELECT-OPTIONS: s_email FOR adr6-smtp_addr NO INTERVALS MODIF ID em.
+
+  SELECTION-SCREEN SKIP 1.
+
+  PARAMETERS: p_bapi RADIOBUTTON GROUP grp2 DEFAULT 'X' USER-COMMAND eng_change MODIF ID eng,
+              p_bdc  RADIOBUTTON GROUP grp2 MODIF ID eng.
+
+  SELECTION-SCREEN SKIP 1.
+
+  PARAMETERS: p_mode_a RADIOBUTTON GROUP grp3 MODIF ID bdc,
+              p_mode_e RADIOBUTTON GROUP grp3 MODIF ID bdc,
+              p_mode_n RADIOBUTTON GROUP grp3 DEFAULT 'X' MODIF ID bdc.
+SELECTION-SCREEN END OF BLOCK b3.
+
+" Block 5: ALV display layout variant
+SELECTION-SCREEN BEGIN OF BLOCK b4 WITH FRAME TITLE TEXT-004.
+  PARAMETERS: p_vari TYPE disvariant-variant.
+SELECTION-SCREEN END OF BLOCK b4.

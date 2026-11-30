@@ -1,0 +1,37 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_I01
+*& Purpose PAI modules for Screen 0100 user actions
+*&---------------------------------------------------------------------*
+
+MODULE user_command_0100 INPUT.
+  gv_okcode = sy-ucomm.
+  CLEAR sy-ucomm.
+
+  " Flush modified ALV cells into internal table before processing command
+  IF go_alv_grid IS BOUND.
+    go_alv_grid->check_changed_data( ).
+  ENDIF.
+
+  CASE gv_okcode.
+    WHEN 'BACK' OR 'CANC'.
+      LEAVE TO SCREEN 0.
+
+    WHEN 'EXIT'.
+      LEAVE PROGRAM.
+
+    WHEN 'RECALC'.
+      PERFORM recalculate_co2_totals.
+
+    WHEN 'POST_BAPI'.
+      PERFORM post_carbon_tax_bapi.
+
+    WHEN 'POST_BDC'.
+      PERFORM post_carbon_tax_bdc.
+
+    WHEN 'GEN_PDF'.
+      PERFORM generate_green_passport_pdf.
+
+    WHEN 'SEND_EMAIL'.
+      PERFORM dispatch_email_cl_bcs.
+  ENDCASE.
+ENDMODULE.

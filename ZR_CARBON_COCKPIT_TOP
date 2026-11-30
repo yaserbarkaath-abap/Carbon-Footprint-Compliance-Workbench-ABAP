@@ -1,0 +1,52 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_TOP
+*& Purpose Global types, constants, internal tables and ALV references
+*&---------------------------------------------------------------------*
+TABLES: zmat_carbon_log,
+        adr6.
+
+" Extended display structure with ALV row color and cell editability
+TYPES: BEGIN OF ty_carbon_display,
+         batch_id   TYPE zmat_carbon_log-batch_id,
+         item_no    TYPE zmat_carbon_log-item_no,
+         matnr      TYPE zmat_carbon_log-matnr,
+         werks      TYPE zmat_carbon_log-werks,
+         menge      TYPE zmat_carbon_log-menge,
+         meins      TYPE zmat_carbon_log-meins,
+         total_co2  TYPE zmat_carbon_log-total_co2,
+         co2_limit  TYPE zmat_carbon_log-co2_limit,
+         tax_amt    TYPE zmat_carbon_log-tax_amt,
+         waers      TYPE zmat_carbon_log-waers,
+         status     TYPE zmat_carbon_log-status,
+         message    TYPE zmat_carbon_log-message,
+         doc_no     TYPE zmat_carbon_log-doc_no,
+         cell_color TYPE lvc_t_scol,
+         cell_style TYPE lvc_t_styl,
+       END OF ty_carbon_display.
+
+" Technical constants to avoid magic values in business logic
+CONSTANTS: gc_status_new  TYPE zmat_carbon_log-status VALUE 'NEW',
+           gc_status_err  TYPE zmat_carbon_log-status VALUE 'ERR',
+           gc_status_post TYPE zmat_carbon_log-status VALUE 'POST',
+           gc_col_yellow  TYPE i                      VALUE 3,
+           gc_col_green   TYPE i                      VALUE 5,
+           gc_col_red     TYPE i                      VALUE 6,
+           gc_bus_act     TYPE bapiache09-bus_act     VALUE 'RFBU'.
+
+" Global internal tables
+DATA: gt_carbon     TYPE TABLE OF ty_carbon_display,
+      gt_carbon_log TYPE TABLE OF zmat_carbon_log.
+
+" ALV Grid and layout control objects
+DATA: go_container TYPE REF TO cl_gui_custom_container,
+      go_alv_grid  TYPE REF TO cl_gui_alv_grid,
+      gt_fieldcat  TYPE lvc_t_fcat,
+      gs_layout    TYPE lvc_s_layo,
+      gs_variant   TYPE disvariant,
+      gv_okcode    TYPE sy-ucomm.
+
+" Subscreen 0101 KPI display fields (CHAR type to match screen painter)
+DATA: gv_total_records TYPE char10,
+      gv_total_co2     TYPE char20,
+      gv_total_tax     TYPE char20,
+      gv_kpi_waers     TYPE char5.

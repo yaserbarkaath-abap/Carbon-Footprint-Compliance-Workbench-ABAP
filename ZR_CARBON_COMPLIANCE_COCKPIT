@@ -1,0 +1,33 @@
+*&---------------------------------------------------------------------*
+*& Report  ZR_CARBON_COMPLIANCE_COCKPIT
+*& Purpose Enterprise Carbon Footprint & ESG Compliance Workbench
+*&---------------------------------------------------------------------*
+REPORT zr_carbon_compliance_cockpit MESSAGE-ID zmc_carbon.
+
+INCLUDE zr_carbon_cockpit_top.  " Global declarations, constants, ALV objects
+INCLUDE zr_carbon_cockpit_scr.  " Selection screen blocks and parameters
+INCLUDE zr_carbon_cockpit_evt.  " Selection screen events and F4 helps
+INCLUDE zr_carbon_cockpit_f01.  " Business logic subroutines
+INCLUDE zr_carbon_cockpit_o01.  " PBO modules for screen 0100
+INCLUDE zr_carbon_cockpit_i01.  " PAI modules for screen 0100
+
+START-OF-SELECTION.
+  " Load data either from local Excel upload or S/4HANA database table
+  IF p_file = abap_true.
+    PERFORM upload_excel_file.
+  ELSE.
+    PERFORM fetch_data.
+  ENDIF.
+
+  " Stop processing with info message if no records match selection
+  IF gt_carbon IS INITIAL.
+    MESSAGE s006(zmc_carbon) DISPLAY LIKE 'E'.
+    LEAVE LIST-PROCESSING.
+  ENDIF.
+
+  " Route to classic ALV for audit history, or interactive Screen 0100
+  IF p_hist = abap_true.
+    PERFORM display_reuse_alv.
+  ELSE.
+    CALL SCREEN 0100.
+  ENDIF.

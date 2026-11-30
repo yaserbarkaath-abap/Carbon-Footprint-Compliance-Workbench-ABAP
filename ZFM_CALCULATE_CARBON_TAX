@@ -1,0 +1,41 @@
+FUNCTION zfm_calculate_carbon_tax.
+*"----------------------------------------------------------------------
+*"*"Local Interface:
+*"  IMPORTING
+*"     VALUE(IV_TOTAL_CO2) TYPE  ZDE_TOTAL_CO2
+*"     VALUE(IV_CO2_LIMIT) TYPE  ZDE_CO2_LIMIT
+*"     VALUE(IV_WAERS) TYPE  ZDE_WAERS DEFAULT 'INR'
+*"  EXPORTING
+*"     VALUE(EV_EXCESS_CO2) TYPE  ZDE_TOTAL_CO2
+*"     VALUE(EV_TAX_AMT) TYPE  ZDE_TAX_AMT
+*"     VALUE(EV_STATUS) TYPE  ZDE_CARBON_STATUS
+*"----------------------------------------------------------------------
+
+  CLEAR: ev_excess_co2, ev_tax_amt, ev_status.
+
+  " 1. Check if emissions are within legal limit
+  IF iv_total_co2 <= iv_co2_limit.
+    ev_status = 'SIMU'.
+    RETURN.
+  ENDIF.
+
+  " 2. Calculate Excess Emissions
+  ev_excess_co2 = iv_total_co2 - iv_co2_limit.
+  ev_status     = 'ERR'.  " Limit breached / needs tax surcharge
+
+  " 3. Dynamic Carbon Surcharge Rate based on Country Currency:
+  " INR: #6.50/kg  (Indian Carbon Credit Scheme - DEFAULT)
+  " AED: 0.30 AED/kg (UAE Green Economy Standard)
+  " EUR: €0.075/kg (EU CBAM Export Standard)
+  " USD: $0.080/kg (US Clean Air Standard)
+  DATA(lv_rate) = SWITCH zde_tax_amt( iv_waers
+                    WHEN 'INR' THEN '6.50'
+                    WHEN 'AED' THEN '0.30'
+                    WHEN 'EUR' THEN '0.075'
+                    WHEN 'USD' THEN '0.080'
+                    ELSE '6.50' ).
+
+  " 4. Calculate Final Tax Amount
+  ev_tax_amt = ev_excess_co2 * lv_rate.
+
+ENDFUNCTION.

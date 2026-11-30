@@ -1,0 +1,787 @@
+*&---------------------------------------------------------------------*
+*& Include ZR_CARBON_COCKPIT_F01
+*& Purpose Business logic subroutines for data load, tax calc & posting
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Form FETCH_DATA
+*& Reads carbon log entries from DB and applies ALV cell styling
+*&---------------------------------------------------------------------*
+FORM fetch_data.
+  CLEAR: gt_carbon, gt_carbon_log.
+
+  SELECT batch_id, item_no, matnr, werks, menge, meins,
+         total_co2, co2_limit, tax_amt, waers, status, message, doc_no
+    FROM zmat_carbon_log
+   WHERE batch_id IN @s_batch
+     AND matnr    IN @s_matnr
+     AND werks    IN @s_werks
+    INTO TABLE @DATA(lt_raw_data).
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  gt_carbon_log = CORRESPONDING #( lt_raw_data ).
+
+  LOOP AT lt_raw_data ASSIGNING FIELD-SYMBOL(<fs_raw>).
+    IF p_exceed = abap_true AND <fs_raw>-total_co2 <= <fs_raw>-co2_limit.
+      CONTINUE.
+    ENDIF.
+
+    DATA(ls_display) = CORRESPONDING ty_carbon_display( <fs_raw> ).
+
+    " Allow tax amount editing in ALV grid
+    ls_display-cell_style = VALUE #( ( fieldname = 'TAX_AMT' style = cl_gui_alv_grid=>mc_style_enabled ) ).
+
+    " Highlight CO2 cell red when limit is exceeded, green otherwise
+    ls_display-cell_color = VALUE #(
+      ( fname = 'TOTAL_CO2'
+        color = COND #( WHEN <fs_raw>-total_co2 > <fs_raw>-co2_limit
+                        THEN VALUE #( col = gc_col_red   int = 1 inv = 0 )
+                        ELSE VALUE #( col = gc_col_green int = 1 inv = 0 ) ) )
+    ).
+
+    INSERT ls_display INTO TABLE gt_carbon.
+  ENDLOOP.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form UPLOAD_EXCEL_FILE
+*& Parses local Excel file into internal table and saves to DB
+*&---------------------------------------------------------------------*
+FORM upload_excel_file.
+  DATA lt_raw_excel TYPE truxs_t_text_data.
+
+  IF p_fname IS INITIAL.
+    MESSAGE s000(zmc_carbon) WITH TEXT-031 DISPLAY LIKE 'E'.
+    LEAVE LIST-PROCESSING.
+  ENDIF.
+
+  CALL FUNCTION 'TEXT_CONVERT_XLS_TO_SAP'
+    EXPORTING
+      i_field_seperator    = abap_true
+      i_line_header        = p_hdr
+      i_tab_raw_data       = lt_raw_excel
+      i_filename           = p_fname
+    TABLES
+      i_tab_converted_data = gt_carbon_log
+    EXCEPTIONS
+      conversion_failed    = 1
+      OTHERS               = 2.
+
+  IF sy-subrc <> 0.
+    MESSAGE e000(zmc_carbon) WITH TEXT-032.
+    RETURN.
+  ENDIF.
+
+  CLEAR gt_carbon.
+  LOOP AT gt_carbon_log ASSIGNING FIELD-SYMBOL(<fs_log>).
+    DATA(ls_disp) = CORRESPONDING ty_carbon_display( <fs_log> ).
+    ls_disp-status     = gc_status_new.
+    ls_disp-message    = TEXT-033.
+    ls_disp-cell_style = VALUE #( ( fieldname = 'TAX_AMT' style = cl_gui_alv_grid=>mc_style_enabled ) ).
+    ls_disp-cell_color = VALUE #( ( fname = 'TOTAL_CO2' color = VALUE #( col = gc_col_yellow int = 1 inv = 0 ) ) ).
+    INSERT ls_disp INTO TABLE gt_carbon.
+  ENDLOOP.
+
+  " Persist newly uploaded rows into DB table with lock
+  CALL FUNCTION 'ENQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'
+    EXCEPTIONS
+      OTHERS               = 1.
+
+  IF sy-subrc = 0.
+    gt_carbon_log = CORRESPONDING #( gt_carbon ).
+    MODIFY zmat_carbon_log FROM TABLE @gt_carbon_log.
+    COMMIT WORK AND WAIT.
+
+    CALL FUNCTION 'DEQUEUE_EZ_CARBON_LOCK'
+      EXPORTING
+        mode_zmat_carbon_log = 'E'.
+  ENDIF.
+
+  DATA(lv_rec_cnt) = lines( gt_carbon ).
+  MESSAGE s000(zmc_carbon) WITH TEXT-034 lv_rec_cnt.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form RECALCULATE_CO2_TOTALS
+*& Calls custom FM ZFM_CALCULATE_CARBON_TAX and saves updated status
+*&---------------------------------------------------------------------*
+FORM recalculate_co2_totals.
+  DATA lv_excess TYPE zmat_carbon_log-total_co2.
+
+  LOOP AT gt_carbon ASSIGNING FIELD-SYMBOL(<fs_calc>).
+    CLEAR lv_excess.
+
+    CALL FUNCTION 'ZFM_CALCULATE_CARBON_TAX'
+      EXPORTING
+        iv_total_co2  = <fs_calc>-total_co2
+        iv_co2_limit  = <fs_calc>-co2_limit
+        iv_waers      = <fs_calc>-waers
+      IMPORTING
+        ev_tax_amt    = <fs_calc>-tax_amt
+        ev_excess_co2 = lv_excess
+        ev_status     = <fs_calc>-status.
+
+    <fs_calc>-message = COND #( WHEN <fs_calc>-status = gc_status_err
+                                THEN |{ TEXT-036 }: { lv_excess }|
+                                ELSE TEXT-037 ).
+
+    <fs_calc>-cell_color = VALUE #(
+      ( fname = 'TOTAL_CO2'
+        color = COND #( WHEN <fs_calc>-status = gc_status_err
+                        THEN VALUE #( col = gc_col_red   int = 1 inv = 0 )
+                        ELSE VALUE #( col = gc_col_green int = 1 inv = 0 ) ) )
+    ).
+  ENDLOOP.
+
+  gt_carbon_log = CORRESPONDING #( gt_carbon ).
+
+  CALL FUNCTION 'ENQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'
+    EXCEPTIONS
+      OTHERS               = 1.
+
+  IF sy-subrc = 0.
+    MODIFY zmat_carbon_log FROM TABLE @gt_carbon_log.
+    COMMIT WORK AND WAIT.
+
+    CALL FUNCTION 'DEQUEUE_EZ_CARBON_LOCK'
+      EXPORTING
+        mode_zmat_carbon_log = 'E'.
+  ENDIF.
+
+  IF go_alv_grid IS BOUND.
+    go_alv_grid->refresh_table_display( ).
+  ENDIF.
+
+  MESSAGE s000(zmc_carbon) WITH TEXT-035.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form POST_CARBON_TAX_BAPI
+*& Posts accounting documents dynamically via BAPI_ACC_DOCUMENT_POST
+*&---------------------------------------------------------------------*
+FORM post_carbon_tax_bapi.
+  DATA: lt_accountgl TYPE TABLE OF bapiacgl09,
+        lt_curramt   TYPE TABLE OF bapiaccr09,
+        lt_return    TYPE TABLE OF bapiret2,
+        lv_obj_key   TYPE bapiache09-obj_key,
+        lt_db_update TYPE TABLE OF zmat_carbon_log.
+
+  CALL FUNCTION 'ENQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'
+    EXCEPTIONS
+      foreign_lock         = 1
+      OTHERS               = 2.
+
+  IF sy-subrc <> 0.
+    MESSAGE e005(zmc_carbon) WITH s_batch-low sy-uname.
+    RETURN.
+  ENDIF.
+
+  LOOP AT gt_carbon ASSIGNING FIELD-SYMBOL(<fs_post>) WHERE status = gc_status_err.
+    IF <fs_post>-tax_amt <= 0.
+      CONTINUE.
+    ENDIF.
+
+    CLEAR: lt_accountgl, lt_curramt, lt_return, lv_obj_key.
+
+    " Derive company code dynamically from plant via valuation area (T001W -> T001K)
+    SELECT SINGLE k~bukrs
+      FROM t001w AS w
+      INNER JOIN t001k AS k ON k~bwkey = w~bwkey
+     WHERE w~werks = @<fs_post>-werks
+      INTO @DATA(lv_comp_code).
+    IF sy-subrc <> 0 OR lv_comp_code IS INITIAL.
+      SELECT SINGLE bukrs FROM t001 INTO @lv_comp_code.
+    ENDIF.
+
+    " Select direct-postable G/L accounts (not recon, auto-only or tax-only)
+    SELECT SINGLE saknr
+      FROM skb1
+     WHERE bukrs = @lv_comp_code
+       AND mitkz = @space
+       AND xintb = @space
+       AND mwskz = @space
+      INTO @DATA(lv_gl_expense).
+    IF lv_gl_expense IS INITIAL.
+      SELECT SINGLE saknr FROM ska1 INTO @lv_gl_expense.
+    ENDIF.
+
+    SELECT SINGLE saknr
+      FROM skb1
+     WHERE bukrs = @lv_comp_code
+       AND mitkz = @space
+       AND xintb = @space
+       AND mwskz = @space
+       AND saknr <> @lv_gl_expense
+      INTO @DATA(lv_gl_payable).
+    IF lv_gl_payable IS INITIAL.
+      SELECT SINGLE saknr FROM ska1 WHERE saknr <> @lv_gl_expense INTO @lv_gl_payable.
+    ENDIF.
+
+    " Fetch document type from T003
+    SELECT SINGLE blart FROM t003 WHERE blart = @TEXT-009 INTO @DATA(lv_doc_type).
+    IF sy-subrc <> 0 OR lv_doc_type IS INITIAL.
+      SELECT SINGLE blart FROM t003 INTO @lv_doc_type.
+    ENDIF.
+
+    DATA(ls_header) = VALUE bapiache09(
+      bus_act    = gc_bus_act
+      username   = sy-uname
+      header_txt = CONV bkpf-bktxt( |{ TEXT-014 } { <fs_post>-batch_id }| )
+      comp_code  = lv_comp_code
+      doc_date   = sy-datum
+      pstng_date = sy-datum
+      doc_type   = lv_doc_type
+    ).
+
+    DATA(lv_item_no) = CONV posnr_acc( 1 ).
+
+    APPEND VALUE #(
+      itemno_acc = lv_item_no
+      gl_account = lv_gl_expense
+      item_text  = |{ TEXT-015 } { <fs_post>-matnr }|
+    ) TO lt_accountgl.
+
+    APPEND VALUE #(
+      itemno_acc = lv_item_no
+      currency   = <fs_post>-waers
+      amt_doccur = <fs_post>-tax_amt
+    ) TO lt_curramt.
+
+    lv_item_no = lv_item_no + 1.
+
+    APPEND VALUE #(
+      itemno_acc = lv_item_no
+      gl_account = lv_gl_payable
+      item_text  = |{ TEXT-016 } { <fs_post>-batch_id }|
+    ) TO lt_accountgl.
+
+    APPEND VALUE #(
+      itemno_acc = lv_item_no
+      currency   = <fs_post>-waers
+      amt_doccur = <fs_post>-tax_amt * -1
+    ) TO lt_curramt.
+
+    CALL FUNCTION 'BAPI_ACC_DOCUMENT_POST'
+      EXPORTING
+        documentheader = ls_header
+      IMPORTING
+        obj_key        = lv_obj_key
+      TABLES
+        accountgl      = lt_accountgl
+        currencyamount = lt_curramt
+        return         = lt_return.
+
+    ASSIGN lt_return[ type = 'E' ] TO FIELD-SYMBOL(<fs_ret>).
+    IF sy-subrc <> 0.
+      ASSIGN lt_return[ type = 'A' ] TO <fs_ret>.
+    ENDIF.
+
+    IF <fs_ret> IS ASSIGNED.
+      CALL FUNCTION 'BAPI_TRANSACTION_ROLLBACK'.
+      <fs_post>-status  = gc_status_err.
+      <fs_post>-message = |{ TEXT-010 } { <fs_ret>-message }|.
+    ELSE.
+      CALL FUNCTION 'BAPI_TRANSACTION_COMMIT'
+        EXPORTING
+          wait = abap_true.
+
+      <fs_post>-status  = gc_status_post.
+      <fs_post>-doc_no  = lv_obj_key(10).
+      <fs_post>-message = |{ TEXT-011 } { lv_comp_code } { TEXT-012 } { <fs_post>-doc_no }|.
+      APPEND CORRESPONDING #( <fs_post> ) TO lt_db_update.
+    ENDIF.
+  ENDLOOP.
+
+  IF lt_db_update IS NOT INITIAL.
+    MODIFY zmat_carbon_log FROM TABLE @lt_db_update.
+    COMMIT WORK AND WAIT.
+  ENDIF.
+
+  gt_carbon_log = CORRESPONDING #( gt_carbon ).
+
+  CALL FUNCTION 'DEQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'.
+
+  IF go_alv_grid IS BOUND.
+    go_alv_grid->refresh_table_display( ).
+  ENDIF.
+
+  MESSAGE s000(zmc_carbon) WITH TEXT-013.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form POST_CARBON_TAX_BDC
+*& Executes BDC Call Transaction FB01 using selected display mode (A/E/N)
+*&---------------------------------------------------------------------*
+FORM post_carbon_tax_bdc.
+  DATA: lt_bdcdata   TYPE TABLE OF bdcdata,
+        lt_bdc_msg   TYPE TABLE OF bdcmsgcoll,
+        lt_db_update TYPE TABLE OF zmat_carbon_log,
+        lv_wrbtr     TYPE char20.
+
+  CALL FUNCTION 'ENQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'
+    EXCEPTIONS
+      foreign_lock         = 1
+      OTHERS               = 2.
+
+  IF sy-subrc <> 0.
+    MESSAGE e005(zmc_carbon) WITH s_batch-low sy-uname.
+    RETURN.
+  ENDIF.
+
+  DATA(ls_opt) = VALUE ctu_params(
+    dismode = COND #( WHEN p_mode_a = abap_true THEN 'A'
+                      WHEN p_mode_e = abap_true THEN 'E'
+                      ELSE 'N' )
+    updmode = 'S'
+    defsize = abap_true
+  ).
+
+  DATA(lv_tcode) = CONV sy-tcode( TEXT-017 ).
+  DATA(lv_bldat) = |{ sy-datum DATE = USER }|.
+
+  LOOP AT gt_carbon ASSIGNING FIELD-SYMBOL(<fs_bdc>) WHERE status = gc_status_err.
+    IF <fs_bdc>-tax_amt <= 0.
+      CONTINUE.
+    ENDIF.
+
+    CLEAR: lt_bdcdata, lt_bdc_msg, lv_wrbtr.
+
+    SELECT SINGLE k~bukrs
+      FROM t001w AS w
+      INNER JOIN t001k AS k ON k~bwkey = w~bwkey
+     WHERE w~werks = @<fs_bdc>-werks
+      INTO @DATA(lv_comp_code).
+    IF sy-subrc <> 0 OR lv_comp_code IS INITIAL.
+      SELECT SINGLE bukrs FROM t001 INTO @lv_comp_code.
+    ENDIF.
+
+    SELECT SINGLE saknr
+      FROM skb1
+     WHERE bukrs = @lv_comp_code
+       AND mitkz = @space
+       AND xintb = @space
+       AND mwskz = @space
+      INTO @DATA(lv_gl_expense).
+    IF lv_gl_expense IS INITIAL.
+      SELECT SINGLE saknr FROM ska1 INTO @lv_gl_expense.
+    ENDIF.
+
+    SELECT SINGLE saknr
+      FROM skb1
+     WHERE bukrs = @lv_comp_code
+       AND mitkz = @space
+       AND xintb = @space
+       AND mwskz = @space
+       AND saknr <> @lv_gl_expense
+      INTO @DATA(lv_gl_payable).
+    IF lv_gl_payable IS INITIAL.
+      SELECT SINGLE saknr FROM ska1 WHERE saknr <> @lv_gl_expense INTO @lv_gl_payable.
+    ENDIF.
+
+    SELECT SINGLE blart FROM t003 WHERE blart = @TEXT-009 INTO @DATA(lv_doc_type).
+    IF sy-subrc <> 0 OR lv_doc_type IS INITIAL.
+      SELECT SINGLE blart FROM t003 INTO @lv_doc_type.
+    ENDIF.
+
+    WRITE <fs_bdc>-tax_amt TO lv_wrbtr CURRENCY <fs_bdc>-waers NO-GROUPING.
+    CONDENSE lv_wrbtr.
+
+    DATA(lv_bktxt)  = CONV bkpf-bktxt( |{ TEXT-014 } { <fs_bdc>-batch_id }| ).
+    DATA(lv_sgtxt1) = |{ TEXT-015 } { <fs_bdc>-matnr }|.
+    DATA(lv_sgtxt2) = |{ TEXT-016 } { <fs_bdc>-batch_id }|.
+
+    " Screen 1: Document header and first line (debit)
+    PERFORM bdc_dynpro USING 'SAPMF05A' '0100'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BDC_OKCODE'  '/00'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-BLDAT'  lv_bldat      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-BLART'  lv_doc_type   CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-BUKRS'  lv_comp_code  CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-BUDAT'  lv_bldat      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-WAERS'  <fs_bdc>-waers CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BKPF-BKTXT'  lv_bktxt      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'RF05A-NEWBS' TEXT-044      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'RF05A-NEWKO' lv_gl_expense CHANGING lt_bdcdata.
+
+    " Screen 2: First line item (debit) and second line (credit)
+    PERFORM bdc_dynpro USING 'SAPMF05A' '0300'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BDC_OKCODE'  '/00'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BSEG-WRBTR'  lv_wrbtr      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BSEG-SGTXT'  lv_sgtxt1     CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'RF05A-NEWBS' TEXT-045      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'RF05A-NEWKO' lv_gl_payable CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'DKACB-FMORE' abap_true     CHANGING lt_bdcdata.
+
+    " Coding block popup for line 1
+    PERFORM bdc_dynpro USING 'SAPLKACB' '0002'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BDC_OKCODE'  '=ENTE'       CHANGING lt_bdcdata.
+
+    " Screen 3: Second line item (credit) and post
+    PERFORM bdc_dynpro USING 'SAPMF05A' '0300'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BDC_OKCODE'  '=BU'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BSEG-WRBTR'  lv_wrbtr      CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BSEG-SGTXT'  lv_sgtxt2     CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'DKACB-FMORE' abap_true     CHANGING lt_bdcdata.
+
+    " Coding block popup for line 2
+    PERFORM bdc_dynpro USING 'SAPLKACB' '0002'         CHANGING lt_bdcdata.
+    PERFORM bdc_field  USING 'BDC_OKCODE'  '=ENTE'       CHANGING lt_bdcdata.
+
+    CALL TRANSACTION lv_tcode
+      USING lt_bdcdata
+      OPTIONS FROM ls_opt
+      MESSAGES INTO lt_bdc_msg.
+
+    ASSIGN lt_bdc_msg[ msgtyp = 'S' msgnr = '312' ] TO FIELD-SYMBOL(<fs_msg>).
+    IF sy-subrc = 0.
+      <fs_bdc>-status  = gc_status_post.
+      <fs_bdc>-doc_no  = CONV zde_doc_no( <fs_msg>-msgv1 ).
+      <fs_bdc>-message = |{ TEXT-019 } { lv_comp_code } { TEXT-012 } { <fs_bdc>-doc_no }|.
+      APPEND CORRESPONDING #( <fs_bdc> ) TO lt_db_update.
+    ELSE.
+      ASSIGN lt_bdc_msg[ msgtyp = 'E' ] TO <fs_msg>.
+      IF sy-subrc = 0.
+        MESSAGE ID <fs_msg>-msgid TYPE <fs_msg>-msgtyp NUMBER <fs_msg>-msgnr
+                WITH <fs_msg>-msgv1 <fs_msg>-msgv2 <fs_msg>-msgv3 <fs_msg>-msgv4
+                INTO DATA(lv_err_txt).
+        <fs_bdc>-status  = gc_status_err.
+        <fs_bdc>-message = |{ TEXT-018 } { lv_err_txt }|.
+      ELSE.
+        <fs_bdc>-message = |{ TEXT-020 } { lv_comp_code }|.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.
+
+  IF lt_db_update IS NOT INITIAL.
+    MODIFY zmat_carbon_log FROM TABLE @lt_db_update.
+    COMMIT WORK AND WAIT.
+  ENDIF.
+
+  gt_carbon_log = CORRESPONDING #( gt_carbon ).
+
+  CALL FUNCTION 'DEQUEUE_EZ_CARBON_LOCK'
+    EXPORTING
+      mode_zmat_carbon_log = 'E'.
+
+  IF go_alv_grid IS BOUND.
+    go_alv_grid->refresh_table_display( ).
+  ENDIF.
+
+  MESSAGE s000(zmc_carbon) WITH TEXT-021.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BDC_DYNPRO & BDC_FIELD
+*& Standard BDC table population helpers
+*&---------------------------------------------------------------------*
+FORM bdc_dynpro USING iv_program TYPE bdcdata-program
+                      iv_dynpro  TYPE bdcdata-dynpro
+             CHANGING ct_bdcdata TYPE bdcdata_tab.
+  APPEND VALUE #( program = iv_program dynpro = iv_dynpro dynbegin = 'X' ) TO ct_bdcdata.
+ENDFORM.
+
+FORM bdc_field USING iv_fnam    TYPE any
+                     iv_fval    TYPE any
+            CHANGING ct_bdcdata TYPE bdcdata_tab.
+  APPEND VALUE #( fnam = CONV #( iv_fnam ) fval = CONV #( iv_fval ) ) TO ct_bdcdata.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GENERATE_GREEN_PASSPORT_PDF
+*& Opens Smart Form LP01 print dialog / preview on screen
+*&---------------------------------------------------------------------*
+FORM generate_green_passport_pdf.
+  DATA lv_fm_name TYPE rs38l_fnam.
+
+  CALL FUNCTION 'SSF_FUNCTION_MODULE_NAME'
+    EXPORTING
+      formname           = CONV tdsfname( TEXT-030 )
+    IMPORTING
+      fm_name            = lv_fm_name
+    EXCEPTIONS
+      no_form            = 1
+      no_function_module = 2
+      OTHERS             = 3.
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  " Show LP01 print dialog and open print preview
+  DATA(ls_ctrl)   = VALUE ssfctrlop( preview = abap_true no_dialog = abap_false ).
+  DATA(ls_outopt) = VALUE ssfcompop( tddest  = TEXT-046 ).
+
+  CALL FUNCTION lv_fm_name
+    EXPORTING
+      control_parameters = ls_ctrl
+      output_options     = ls_outopt
+    TABLES
+      it_carbon          = gt_carbon_log
+    EXCEPTIONS
+      OTHERS             = 1.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_SMARTFORM_PDF
+*& Shared helper: runs Smart Form silently in OTF mode and converts to PDF
+*&---------------------------------------------------------------------*
+FORM build_smartform_pdf CHANGING cv_bin_size TYPE i
+                                  cv_bin_xstr TYPE xstring.
+  DATA: lv_fm_name TYPE rs38l_fnam,
+        ls_job_out TYPE ssfcrescl,
+        lt_otf     TYPE TABLE OF itcoo,
+        lt_pdf     TYPE TABLE OF tline.
+
+  CLEAR: cv_bin_size, cv_bin_xstr.
+
+  CALL FUNCTION 'SSF_FUNCTION_MODULE_NAME'
+    EXPORTING
+      formname           = CONV tdsfname( TEXT-030 )
+    IMPORTING
+      fm_name            = lv_fm_name
+    EXCEPTIONS
+      no_form            = 1
+      no_function_module = 2
+      OTHERS             = 3.
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  " Bypass SU01 printer prompt completely using user_settings = space + LP01
+  DATA(ls_ctrl)   = VALUE ssfctrlop( getotf = abap_true no_dialog = abap_true ).
+  DATA(ls_outopt) = VALUE ssfcompop( tddest = TEXT-046 ).
+
+  CALL FUNCTION lv_fm_name
+    EXPORTING
+      control_parameters = ls_ctrl
+      output_options     = ls_outopt
+      user_settings      = space
+    IMPORTING
+      job_output_info    = ls_job_out
+    TABLES
+      it_carbon          = gt_carbon_log
+    EXCEPTIONS
+      OTHERS             = 1.
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  lt_otf = ls_job_out-otfdata.
+
+  CALL FUNCTION 'CONVERT_OTF'
+    EXPORTING
+      format       = 'PDF'
+    IMPORTING
+      bin_filesize = cv_bin_size
+      bin_file     = cv_bin_xstr
+    TABLES
+      otf          = lt_otf
+      lines        = lt_pdf
+    EXCEPTIONS
+      OTHERS       = 1.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form DISPATCH_EMAIL_CL_BCS
+*& Sends summary email with Smart Form PDF attached via CL_BCS
+*&---------------------------------------------------------------------*
+FORM dispatch_email_cl_bcs.
+  DATA: lv_bin_size TYPE i,
+        lv_bin_xstr TYPE xstring.
+
+  IF p_email <> abap_true.
+    MESSAGE s000(zmc_carbon) WITH TEXT-022.
+    RETURN.
+  ENDIF.
+
+  IF s_email[] IS INITIAL.
+    MESSAGE s000(zmc_carbon) WITH TEXT-023 DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  " Generate Smart Form PDF in memory for email attachment
+  PERFORM build_smartform_pdf CHANGING lv_bin_size lv_bin_xstr.
+
+  TRY.
+      DATA(lo_send_req) = cl_bcs=>create_persistent( ).
+      DATA(lt_body) = VALUE bcsy_text(
+        ( line = CONV #( TEXT-024 ) )
+        ( line = |{ TEXT-025 } { gv_total_records }| )
+        ( line = |{ TEXT-026 } { gv_total_co2 }| )
+        ( line = |{ TEXT-027 } { gv_total_tax } { gv_kpi_waers }| )
+      ).
+
+      DATA(lo_doc) = cl_document_bcs=>create_document(
+        i_type    = 'RAW'
+        i_text    = lt_body
+        i_subject = CONV so_obj_des( |{ TEXT-028 } { sy-datum }| )
+      ).
+
+      " Attach Smart Form PDF when generated
+      IF lv_bin_xstr IS NOT INITIAL.
+        DATA(lt_pdf_bin) = cl_bcs_convert=>xstring_to_solix( lv_bin_xstr ).
+        lo_doc->add_attachment(
+          i_attachment_type    = CONV so_obj_tp( TEXT-039 )
+          i_attachment_subject = CONV so_obj_des( TEXT-041 )
+          i_attachment_size    = CONV so_obj_len( lv_bin_size )
+          i_att_content_hex    = lt_pdf_bin
+        ).
+      ENDIF.
+
+      lo_send_req->set_document( lo_doc ).
+      lo_send_req->set_sender( cl_sapuser_bcs=>create( sy-uname ) ).
+
+      LOOP AT s_email INTO DATA(ls_email) WHERE low IS NOT INITIAL.
+        lo_send_req->add_recipient(
+          i_recipient = cl_cam_address_bcs=>create_internet_address( ls_email-low )
+          i_express   = abap_true
+        ).
+      ENDLOOP.
+
+      IF lo_send_req->send( i_with_error_screen = abap_false ) = abap_true.
+        COMMIT WORK.
+        MESSAGE s000(zmc_carbon) WITH TEXT-029.
+      ENDIF.
+    CATCH cx_bcs INTO DATA(lx_bcs).
+      MESSAGE lx_bcs->get_text( ) TYPE 'E'.
+  ENDTRY.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form DISPLAY_REUSE_ALV
+*& Displays classic read-only ALV for audit history mode
+*&---------------------------------------------------------------------*
+FORM display_reuse_alv.
+  DATA(lt_fieldcat) = VALUE slis_t_fieldcat_alv(
+    ( fieldname = 'BATCH_ID'  ref_tabname = 'ZMAT_CARBON_LOG' key = abap_true )
+    ( fieldname = 'ITEM_NO'   ref_tabname = 'ZMAT_CARBON_LOG' key = abap_true )
+    ( fieldname = 'MATNR'     ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'WERKS'     ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'MENGE'     ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'MEINS'     ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'TOTAL_CO2' ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'CO2_LIMIT' ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'TAX_AMT'   ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'WAERS'     ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'STATUS'    ref_tabname = 'ZMAT_CARBON_LOG' )
+    ( fieldname = 'MESSAGE'   ref_tabname = 'ZMAT_CARBON_LOG' )
+  ).
+
+  DATA(ls_layout) = VALUE slis_layout_alv( zebra = abap_true colwidth_optimize = abap_true ).
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program      = gs_variant-report
+      i_callback_user_command = 'REUSE_USER_COMMAND'
+      is_layout               = ls_layout
+      it_fieldcat             = lt_fieldcat
+    TABLES
+      t_outtab                = gt_carbon
+    EXCEPTIONS
+      OTHERS                  = 1.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form REUSE_USER_COMMAND
+*& Navigates to Material Master on double-click
+*&---------------------------------------------------------------------*
+FORM reuse_user_command USING r_ucomm     LIKE sy-ucomm
+                              rs_selfield TYPE slis_selfield.
+  IF rs_selfield-fieldname = 'MATNR' AND rs_selfield-tabindex > 0.
+    ASSIGN gt_carbon[ rs_selfield-tabindex ] TO FIELD-SYMBOL(<fs_selected>).
+    IF sy-subrc = 0.
+      DATA(lv_tcode) = CONV sy-tcode( TEXT-043 ).
+      SET PARAMETER ID 'MAT' FIELD <fs_selected>-matnr.
+      CALL TRANSACTION lv_tcode AND SKIP FIRST SCREEN.
+    ENDIF.
+  ENDIF.
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Custom F4 Value-Request Subroutines
+*&---------------------------------------------------------------------*
+FORM f4_plant USING iv_dynprofield TYPE dynfnam
+           CHANGING cv_werks       TYPE werks_d.
+  DATA lt_ret TYPE TABLE OF ddshretval.
+
+  SELECT werks, name1 FROM t001w INTO TABLE @DATA(lt_werks_f4).
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      retfield    = 'WERKS'
+      dynpprog    = gs_variant-report
+      dynpnr      = sy-dynnr
+      dynprofield = iv_dynprofield
+      value_org   = 'S'
+    TABLES
+      value_tab   = lt_werks_f4
+      return_tab  = lt_ret
+    EXCEPTIONS
+      OTHERS      = 1.
+
+  IF sy-subrc = 0 AND lt_ret IS NOT INITIAL.
+    cv_werks = lt_ret[ 1 ]-fieldval.
+  ENDIF.
+ENDFORM.
+
+FORM f4_material USING iv_dynprofield TYPE dynfnam
+              CHANGING cv_matnr       TYPE matnr.
+  DATA lt_ret TYPE TABLE OF ddshretval.
+
+  SELECT DISTINCT matnr FROM zmat_carbon_log INTO TABLE @DATA(lt_mat_f4).
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      retfield    = 'MATNR'
+      dynpprog    = gs_variant-report
+      dynpnr      = sy-dynnr
+      dynprofield = iv_dynprofield
+      value_org   = 'S'
+    TABLES
+      value_tab   = lt_mat_f4
+      return_tab  = lt_ret
+    EXCEPTIONS
+      OTHERS      = 1.
+
+  IF sy-subrc = 0 AND lt_ret IS NOT INITIAL.
+    cv_matnr = lt_ret[ 1 ]-fieldval.
+  ENDIF.
+ENDFORM.
+
+FORM f4_batch USING iv_dynprofield TYPE dynfnam
+           CHANGING cv_batch       TYPE zde_batch_id.
+  DATA lt_ret TYPE TABLE OF ddshretval.
+
+  SELECT DISTINCT batch_id FROM zmat_carbon_log INTO TABLE @DATA(lt_batch_f4).
+
+  CALL FUNCTION 'F4IF_INT_TABLE_VALUE_REQUEST'
+    EXPORTING
+      retfield    = 'BATCH_ID'
+      dynpprog    = gs_variant-report
+      dynpnr      = sy-dynnr
+      dynprofield = iv_dynprofield
+      value_org   = 'S'
+    TABLES
+      value_tab   = lt_batch_f4
+      return_tab  = lt_ret
+    EXCEPTIONS
+      OTHERS      = 1.
+
+  IF sy-subrc = 0 AND lt_ret IS NOT INITIAL.
+    cv_batch = lt_ret[ 1 ]-fieldval.
+  ENDIF.
+ENDFORM.
